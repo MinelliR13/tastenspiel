@@ -206,7 +206,7 @@ main{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:8px 24px ca
       <li>Wähle am Remie einen Klavierklang und eine mittlere Lautstärke.</li>
       <li>Erlaube gleich den Zugriff auf das Mikrofon. Der Ton bleibt auf dem iPad und wird nirgends gespeichert.</li>
     </ol>
-    <div class="heard" id="mic-live" hidden><b id="mic-note">–</b><div style="flex:1"><div style="font-weight:600;margin-bottom:6px" id="mic-hint">Spiele eine Taste auf dem Remie.</div><div class="lv"><u id="mic-lv"></u></div></div></div>
+    <div class="heard" id="mic-live" hidden><b id="mic-note">–</b><div style="flex:1"><div style="font-weight:600;margin-bottom:6px" id="mic-hint">Spiele eine Taste auf dem Remie.</div><div class="lv"><u id="mic-lv"></u></div><div id="mic-dbg" style="font-size:13px;opacity:.7;margin-top:6px"></div></div></div>
     <p class="warn" id="mic-err" hidden></p>
     <div class="row">
       <button class="btn" id="mic-on">Mikrofon einschalten</button>
@@ -272,8 +272,11 @@ const $=(s,r=document)=>r.querySelector(s);
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 const KEY='tastenspiel.v1';
 const DEF={xp:0,stars:{},best:{},streak:{last:'',n:0},day:{d:'',n:0},own:[],lyr:{},
-  set:{names:'de',labels:true,fingers:true,lyrics:true,kb:'F',mic:true,sens:2,click:true,unlock:false,seenMic:false,tempo:.8}};
-let S=(()=>{const base=JSON.parse(JSON.stringify(DEF));try{const o=JSON.parse(localStorage.getItem(KEY)||'null');if(o)return{...base,...o,set:{...base.set,...(o.set||{})}};}catch(e){}return base;})();
+  set:{names:'de',labels:true,fingers:true,lyrics:true,kb:'C',kbv:2,mic:true,sens:2,click:true,unlock:false,seenMic:false,tempo:.8}};
+/* kbv: Die erste Fassung ging von einer Tastatur F bis F aus. Das Remie reicht von C bis C;
+   gespeicherte Einstellungen aus der ersten Fassung werden einmalig umgestellt. */
+let S=(()=>{const base=JSON.parse(JSON.stringify(DEF));try{const o=JSON.parse(localStorage.getItem(KEY)||'null');if(o){const set={...base.set,...(o.set||{})};
+  if(!(o.set&&o.set.kbv===2)){set.kb='C';set.kbv=2;}return{...base,...o,set};}}catch(e){}return base;})();
 const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S));}catch(e){}};
 const dstr=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
 
@@ -439,7 +442,7 @@ const WORLDS=[
   {id:'w1a',type:'info',title:'Zwei und drei',steps:[
    {h:'Schwarze Tasten sind Wegweiser',t:'Die schwarzen Tasten liegen abwechselnd in Zweier- und Dreiergruppen. An ihnen erkennst du jede weiße Taste.',hi:'b2',hi2:'b3'},
    {h:'Das C',t:'Links neben jeder Zweiergruppe liegt ein C. Spiele irgendein C auf dem Remie.',hi:'pc0',expect:{pc:0}},
-   {h:'Das mittlere C',t:'Das C in der Mitte der Tastatur heißt mittleres C. Von hier starten fast alle Lieder. Spiele es noch einmal.',hi:[60],expect:{pc:0}},
+   {h:'Das mittlere C',t:'Das Remie hat vier C. Das zweite von links heißt mittleres C; in der App trägt es einen Punkt. Von hier starten fast alle Lieder. Spiele es.',hi:[60],expect:{pc:0}},
    {h:'C, D, E',t:'Rechts vom C folgen D und E, die drei weißen Tasten rund um die Zweiergruppe. Spiele C, D, E nacheinander.',expect:{seq:[60,62,64]}}]},
   {id:'w1b',type:'hunt',title:'C, D, E finden',pool:[0,2,4],hints:true,rounds:8},
   {id:'w1c',type:'info',title:'F, G, A, H',steps:[
@@ -525,7 +528,9 @@ const Synth={ctx:null,out:null,busy:0,
 };
 
 /* ================= Tonerkennung ================= */
-const GATES=[.014,.007,.0035];
+/* Die Schwelle hängt nicht an einem festen Pegel: Das iPad-Mikrofon liefert ohne Sprachverstärkung sehr leise Werte.
+   Stattdessen wird der Ruhepegel im Raum mitgeführt, und ein Ton zählt, sobald er deutlich darüber liegt. */
+const GATE_ABS=[.0009,.00045,.00022],GATE_K=[4,2.6,1.9];
 const yb=new Float32Array(1024),yd=new Float32Array(512);
 function yin(buf,sr){const o=buf.length-2048;for(let i=0;i<1024;i++)yb[i]=(buf[o+2*i]+buf[o+2*i+1])*.5;
  const r=sr/2,W=512;let run=0;yd[0]=1;
@@ -535,17 +540,34 @@ function yin(buf,sr){const o=buf.length-2048;for(let i=0;i<1024;i++)yb[i]=(buf[o
  if(tau<0){let m=1,mt=-1;for(let t=tmin;t<W-1;t++)if(yd[t]<m){m=yd[t];mt=t;}if(mt<0||m>.3)return null;tau=mt;}
  const a=yd[tau-1],b=yd[tau],c=yd[tau+1],den=a-2*b+c,sh=den?(a-c)/(2*den):0;return{f:r/(tau+sh),q:1-b};}
 
-const Tracker={cur:-1,cand:-1,candN:0,silent:9,last:0,onAt:-999,hist:[],onset:false,level:0,freq:0,
+const Tracker={cur:-1,cand:-1,candN:0,silent:9,last:0,onAt:-999,hist:[],onset:false,level:0,freq:0,floor:.0008,gate:.0026,noP:0,
  reset(){this.cur=-1;this.cand=-1;this.candN=0;this.silent=9;this.hist.length=0;this.onset=false;},
- hard(){this.reset();this.last=-999;this.onAt=-999;},
+ mins:[],bm:1,bn:0,cal:0,
+ hard(){this.reset();this.last=-999;this.onAt=-999;this.floor=.0008;this.noP=0;this.cal=0;this.mins.length=0;this.bm=1;this.bn=0;this.setGate();},
+ setGate(){const s=S.set.sens-1;return this.gate=Math.max(GATE_ABS[s],this.floor*GATE_K[s]);},
+ /* Ruhepegel = leisester Moment der letzten zwei Sekunden. Nach unten folgt er sofort; nach oben nur,
+    solange gerade kein Ton klingt, damit ausklingende Töne ihn nicht hochziehen. */
+ track(rms){if(rms<this.bm)this.bm=rms;if(++this.bn>=20){this.mins.push(this.bm);if(this.mins.length>6)this.mins.shift();this.bm=rms;this.bn=0;}
+  let t=this.bm;for(const v of this.mins)if(v<t)t=v;t=Math.max(1e-5,t);
+  if(!this.cal){this.cal=1;this.floor=Math.max(1e-5,rms);}
+  else if(t<this.floor)this.floor=this.floor*.7+t*.3;
+  else if(rms<this.gate||this.noP>30)this.floor=Math.min(t,this.floor*1.02);
+  return this.setGate();},
  step(buf,sr,now){const n=buf.length;let e=0;for(let i=n-1024;i<n;i++)e+=buf[i]*buf[i];const rms=Math.sqrt(e/1024);this.level=rms;
-  const h=this.hist;h.push(rms);if(h.length>5)h.shift();const gate=GATES[S.set.sens-1];
-  if(rms<gate){if(++this.silent>=3)this.cur=-1;this.cand=-1;this.candN=0;return null;}
+  const h=this.hist;h.push(rms);if(h.length>5)h.shift();const gate=this.track(rms);
+  if(rms<gate){this.noP=0;if(++this.silent>=3)this.cur=-1;this.cand=-1;this.candN=0;return null;}
   /* Neuer Anschlag: Lautstärke springt. Danach muss die Tonhöhe drei Bilder lang stabil sein,
      damit nicht der ausklingende alte Ton als neuer gezählt wird. */
   if(h.length>=4&&rms>h[0]*1.6+gate*.5&&now-this.last>140&&now-this.onAt>120){this.onset=true;this.onAt=now;this.cand=-1;this.candN=0;this.silent=0;return null;}
-  const p=yin(buf,sr);if(!p){this.cand=-1;this.candN=0;return null;}
-  this.silent=0;this.freq=p.f;const m=Math.round(69+12*Math.log2(p.f/440));
+  /* Knapp über der Schwelle zählt nur eine eindeutige Tonhöhe, damit Brummen und Rauschen keine Noten auslösen. */
+  const p=yin(buf,sr),need=rms>gate*3?.7:rms>gate*1.6?.8:.86;
+  const m=p?Math.round(69+12*Math.log2(p.f/440)):0;
+  /* Töne unter E2 oder über C7 gibt es auf dem Remie nicht: das ist Rauschen. */
+  if(!p||p.q<need||m<40||m>96){this.noP++;this.cand=-1;this.candN=0;return null;}
+  this.noP=0;this.silent=0;this.freq=p.f;
+  /* Beim Ausklingen rutscht die Messung manchmal auf einen Unterton (Duodezime und tiefer) des klingenden Tons.
+     Ohne neuen Anschlag ist das kein neuer Ton. */
+  if(!this.onset&&this.cur>=0){const d=this.cur-m;if(d===19||d===28||d===31||d===34){this.cand=-1;this.candN=0;return null;}}
   if(m===this.cand)this.candN++;else{this.cand=m;this.candN=1;}
   if(this.candN>=(this.onset?3:2)){const same=this.cur>=0&&(m-this.cur)%12===0;
    if(!same||this.onset){this.onset=false;if(same&&now-this.last<140){this.cur=m;return null;}this.cur=m;this.last=now;return m;}
@@ -586,11 +608,15 @@ const Mic={on:false,stream:null,an:null,buf:null,level:0,err:'',fr:0,
   const c=Synth.ctx,src=c.createMediaStreamSource(this.stream),hp=c.createBiquadFilter(),lp=c.createBiquadFilter(),lp2=c.createBiquadFilter();
   hp.type='highpass';hp.frequency.value=65;lp.type='lowpass';lp.frequency.value=2200;lp2.type='lowpass';lp2.frequency.value=2200;
   this.an=c.createAnalyser();this.an.fftSize=FFTN;this.an.smoothingTimeConstant=0;src.connect(hp);hp.connect(lp);lp.connect(lp2);lp2.connect(this.an);
-  this.buf=new Float32Array(FFTN);this.on=true;Tracker.reset();return true;},
+  this.buf=new Float32Array(FFTN);this.on=true;Tracker.hard();return true;},
  stop(){if(this.stream)this.stream.getTracks().forEach(t=>t.stop());this.stream=null;this.on=false;this.level=0;Input.micChord=null;},
- step(now){if(!this.on)return;this.an.getFloatTimeDomainData(this.buf);const sr=Synth.ctx.sampleRate,gate=GATES[S.set.sens-1];
+ /* Pegel über dem Ruhepegel in Dezibel, und daraus die Balkenbreite in Prozent. */
+ db(){return this.level>0?20*Math.log10(this.level/Tracker.floor):0;},
+ bar(){return clamp((this.db()-3)/27*100,0,100);},
+ step(now){if(!this.on)return;if(Synth.ctx.state!=='running')Synth.ctx.resume().catch(()=>{});
+  this.an.getFloatTimeDomainData(this.buf);const sr=Synth.ctx.sampleRate;
   if(Input.mode==='chord'){let e=0;for(let i=FFTN-1024;i<FFTN;i++)e+=this.buf[i]*this.buf[i];this.level=Math.sqrt(e/1024);
-   if((this.fr++&1)===0)Input.micChord=analyzeChord(this.buf,sr,gate);return;}
+   if((this.fr++&1)===0)Input.micChord=analyzeChord(this.buf,sr,Tracker.setGate());return;}
   if(Synth.busy>Synth.ctx.currentTime){Tracker.reset();this.level=0;return;}
   const m=Tracker.step(this.buf,sr,now);this.level=Tracker.level;if(m!=null&&Input.mode==='mono')Input.emit(m,'mic');}};
 
@@ -617,7 +643,7 @@ function staffNote(c,x,midi,d,s,yB,col,name){const st=stepOf(midi),y=yB-(st-30)*
  if(name){c.font=`600 ${Math.max(11,.95*s)}px "DM Sans",sans-serif`;c.textAlign='center';c.textBaseline='alphabetic';c.fillStyle=col===SI?SI2:col;c.fillText(name===true?pcName(midi%12):name,x,yB+3.75*s);}}
 function staffBase(c,x,y,w,h){const s=h/10.5,yB=y+6.5*s;c.strokeStyle=SI2;c.lineWidth=1.3;c.beginPath();for(let i=0;i<5;i++){c.moveTo(x,yB-i*s);c.lineTo(x+w,yB-i*s);}c.stroke();drawClef(c,x+1.9*s,yB-s,s,SI);return{s,yB};}
 
-const Stage={cv:null,c:null,W:0,H:0,dpr:1,lo:41,hi:77,keys:{},ww:0,song:false,topInset:0,stat:null,
+const Stage={cv:null,c:null,W:0,H:0,dpr:1,lo:48,hi:84,keys:{},ww:0,song:false,topInset:0,stat:null,
  targets:new Map(),lit:new Map(),parts:[],kb:{y:0,h:0},staff:{y:0,h:0},lanes:{y:0,h:0},
  init(){this.cv=$('#stage');this.c=this.cv.getContext('2d');new ResizeObserver(()=>this.resize()).observe(this.cv);
   this.cv.addEventListener('pointerdown',e=>{const r=this.cv.getBoundingClientRect(),m=this.keyAt(e.clientX-r.left,e.clientY-r.top);if(m!=null){e.preventDefault();Run.touchKey(m);}});},
@@ -825,8 +851,11 @@ $('#res-next').onclick=()=>{const nx=FLAT[Result.cfg.lesson.i+1];Result.hide();S
 $('#rb-back').onclick=()=>Run.close();
 
 /* ================= Mikrofon-Dialog ================= */
-const MicDlg={cb:null,open:false,pm:'off',ph:null,
- show(cb){this.cb=cb;this.open=true;this.pm=Input.mode;this.ph=Input.handler;$('#dlg-mic').hidden=false;$('#mic-err').hidden=true;const on=Mic.on;$('#mic-live').hidden=!on;$('#mic-on').hidden=on;$('#mic-go').hidden=!on;$('#mic-steps').hidden=on;
+const MicDlg={cb:null,open:false,pm:'off',ph:null,pk:0,pt:0,
+ /* Zeigt, wie deutlich das Remie über dem Ruhepegel liegt: hilft beim Aufstellen des iPads. */
+ meter(ts){if(!Mic.on)return;const d=Mic.db();this.pk=Math.max(d,this.pk-.25);if(ts-this.pt<250)return;this.pt=ts;const p=Math.round(this.pk);
+  $('#mic-dbg').textContent=p<6?'Stille':p<12?'Zu leise ('+p+'): Remie lauter stellen oder iPad näher heran.':p<22?'Lautstärke reicht ('+p+').':'Lautstärke gut ('+p+').';},
+ show(cb){this.pk=0;this.cb=cb;this.open=true;this.pm=Input.mode;this.ph=Input.handler;$('#dlg-mic').hidden=false;$('#mic-err').hidden=true;const on=Mic.on;$('#mic-live').hidden=!on;$('#mic-on').hidden=on;$('#mic-go').hidden=!on;$('#mic-steps').hidden=on;
   $('#mic-note').textContent='–';Input.handler=m=>{$('#mic-note').textContent=pcName(m%12);$('#mic-hint').textContent='Gehört. So soll es sein.';};Input.mode='mono';},
  done(){this.open=false;$('#dlg-mic').hidden=true;S.set.seenMic=true;save();Input.handler=this.ph;Input.mode=this.pm;Tracker.reset();const cb=this.cb;this.cb=null;if(cb)cb();}};
 $('#mic-on').onclick=async()=>{Synth.ensure();const ok=await Mic.start();if(ok){S.set.mic=true;save();$('#mic-live').hidden=false;$('#mic-on').hidden=true;$('#mic-go').hidden=false;$('#mic-steps').hidden=true;$('#mic-err').hidden=true;}
@@ -838,7 +867,7 @@ $('#rb-mic').onclick=()=>MicDlg.show(null);
 /* ================= Einstellungen ================= */
 const SETS=[
  ['names','Notennamen',[['de','Deutsch (H)'],['en','International (B)']]],
- ['kb','Erste Taste links',[['F','F wie beim Remie'],['C','C']]],
+ ['kb','Erste Taste links',[['C','C wie beim Remie'],['F','F']]],
  ['labels','Notennamen auf Tasten und unter Noten'],
  ['fingers','Fingersatz und Fingerfarben zeigen'],
  ['lyrics','Songtext beim Spielen anzeigen','Den Text trägst du bei jedem Lied über „Text eintragen“ ein.'],
@@ -919,13 +948,13 @@ let lastTs=0;
 function frame(ts){const dt=Math.min(.05,(ts-lastTs)/1000||0);lastTs=ts;
  if(Run.act||MicDlg.open){Mic.step(ts);}
  if(!$('#run').hidden){if(Run.act&&Run.act.tick&&!MicDlg.open)Run.act.tick(dt,ts);Stage.draw(ts);
-  const p=$('#rb-mic');p.classList.toggle('on',Mic.on);$('#rb-mictxt').textContent=Mic.on?'Mikro an':'Mikro aus';$('#rb-lv').style.width=Math.min(100,Mic.level*900)+'%';}
- if(MicDlg.open)$('#mic-lv').style.width=Math.min(100,Mic.level*900)+'%';
+  const p=$('#rb-mic');p.classList.toggle('on',Mic.on);$('#rb-mictxt').textContent=Mic.on?'Mikro an':'Mikro aus';$('#rb-lv').style.width=Mic.bar()+'%';}
+ if(MicDlg.open){$('#mic-lv').style.width=Mic.bar()+'%';MicDlg.meter(ts);}
  requestAnimationFrame(frame);}
 rebuildOwn();Stage.init();Home.render();requestAnimationFrame(frame);
 if(document.fonts&&document.fonts.ready)document.fonts.ready.then(()=>{});
 if('serviceWorker' in navigator&&location.protocol==='https:'&&!/claude/.test(location.hostname)){navigator.serviceWorker.register('sw.js').catch(()=>{});}
-window.__ts={Tracker,yin,analyzeChord,Input,Synth,Stage,Run,SONGS,FLAT,Home,parseMidi,melodyFrom,parseLyrics,songById,get OWN(){return OWN;},get S(){return S;}};
+window.__ts={Tracker,Mic,MicDlg,yin,analyzeChord,Input,Synth,Stage,Run,SONGS,FLAT,Home,parseMidi,melodyFrom,parseLyrics,songById,get OWN(){return OWN;},get S(){return S;}};
 </script>
 </body>
 </html>
